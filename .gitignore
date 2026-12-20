@@ -1,0 +1,6 @@
+.claude/
+.vercel/
+.env*
+__pycache__/
+.DS_Store
+node_modules/
