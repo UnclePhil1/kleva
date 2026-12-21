@@ -2,8 +2,11 @@
    STORE SETTINGS. Currency, Supabase and payment settings.
    ------------------------------------------------------------------ */
 window.STORE_CONFIG = {
-  // Prices show in this currency. Use any 3-letter code, like "USD", "EUR", "GBP" or "NGN".
-  // Your guide prices are stored as plain numbers, so change these together.
+  // New guides start in this currency (you can change it per guide in the editor).
+  // Admin revenue totals are also shown in it.
+  productCurrency: "NGN",
+
+  // Fallback for visitors whose country we can't detect.
   currency: "USD",
   locale: "en-US",
 

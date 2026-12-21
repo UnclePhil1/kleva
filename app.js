@@ -28,7 +28,8 @@ const CUR_SYMBOL = (new Intl.NumberFormat(LOCALE, { style: "currency", currency:
 const num = (n) => (Number(n) || 0).toLocaleString(LOCALE);
 
 /* ---------------- local currency for each visitor ----------------
-   You set prices in the base currency (config.js "currency").
+   Each guide has its own currency (picked in the editor, Naira by default).
+   Buyers in that currency see the exact price you typed.
    Each visitor sees prices in their own currency:
      1. /api/geo (Vercel tells us the visitor's country)
      2. if that fails: the browser's time zone, then its language
@@ -54,6 +55,7 @@ const TZ_COUNTRY = {
 const PICKER = ["USD", "EUR", "GBP", "NGN", "INR", "CAD", "AUD", "GHS", "KES", "ZAR", "AED", "SGD", "PHP", "PKR", "BRL", "MXN", "JPY", "EGP", "NZD", "SAR"];
 const PAYSTACK_CURRENCIES = ["NGN", "GHS", "ZAR", "KES", "USD"];
 const CUR_KEY = "kleva.currency", RATES_KEY = "kleva.rates", GEO_KEY = "kleva.country";
+const PRODUCT_DEFAULT = CFG.productCurrency || "NGN";   // currency for new guides and admin totals
 let RATES = {};          // units of each currency per 1 USD
 let VIEW_CUR = BASE;     // the currency this visitor sees
 
@@ -76,12 +78,15 @@ function symbolOf(cur) {
     return part ? part.value : cur;
   } catch (e) { return cur; }
 }
-function convert(amount, cur) {
-  if (cur === BASE) return Number(amount) || 0;
-  const to = RATES[cur], from = BASE === "USD" ? 1 : RATES[BASE];
-  if (!to || !from) return null;
-  return (Number(amount) || 0) * to / from;
+const rateOf = (c) => (c === "USD" ? 1 : RATES[c]);
+// Turns an amount in one currency into another using today's rates. null if a rate is missing.
+function convertBetween(amount, from, to) {
+  if (from === to) return Number(amount) || 0;
+  const rf = rateOf(from), rt = rateOf(to);
+  if (!rf || !rt) return null;
+  return (Number(amount) || 0) * rt / rf;
 }
+const ownCur = (g) => (g && g.currency) || "USD";
 // Turn a raw converted number into a clean shop price: 8.27 -> 8.99, 743 -> 749, 13,847 -> 13,900
 function nicePrice(v) {
   if (v < 20) return Math.max(0.99, Math.ceil(v) - 0.01);
@@ -92,17 +97,18 @@ function nicePrice(v) {
 }
 // The price a visitor should see for a guide, plus which checkout link to use.
 function priceFor(g, cur = VIEW_CUR) {
+  const own = ownCur(g);
   const m = (g.markets || {})[cur] || {};
   let amount, compare = null;
-  if (cur === BASE) {
+  if (cur === own) {
     amount = Number(g.price) || 0;
     compare = Number(g.compareAt) || null;
   } else {
-    const conv = convert(g.price, cur);
+    const conv = convertBetween(g.price, own, cur);
     if (Number(m.price) > 0) amount = Number(m.price);
-    else if (conv == null) return priceFor(g, BASE);
+    else if (conv == null) return priceFor(g, own);
     else amount = nicePrice(conv);
-    const cmp = g.compareAt ? convert(g.compareAt, cur) : null;
+    const cmp = g.compareAt ? convertBetween(g.compareAt, own, cur) : null;
     compare = cmp != null ? nicePrice(cmp) : null;
   }
   if (compare && compare <= amount) compare = null;
@@ -325,6 +331,8 @@ const DEFAULT_CONTENT = {
     { value: "100%", label: "Instant Download\nto Any Phone" },
   ],
   catalogTitle: "Choose a guide",
+  allTab: "All",
+  categories: ["Home Safety", "Business & Hustle", "Personal Finance", "Health & Family"],
   trustBadge: "Instant PDF Download • Works on Any Phone",
   insideTitle: "What you’ll get inside",
   buyButton: "Buy and download now for {price}",
@@ -344,13 +352,14 @@ const DEFAULT_CONTENT = {
   },
 };
 const METRIC_COUNT = 4;
+const CAT_MAX = 40;
 const SOCIAL_KEYS = [["instagram", "Instagram"], ["facebook", "Facebook"], ["tiktok", "TikTok"], ["whatsapp", "WhatsApp"], ["x", "X (Twitter)"]];
 let C = mergeContent({});
 function mergeContent(raw) {
   const r = raw && typeof raw === "object" ? raw : {};
   const out = {};
   for (const [k, v] of Object.entries(DEFAULT_CONTENT)) {
-    if (k === "metrics" || k === "socials") continue;
+    if (k === "metrics" || k === "socials" || k === "categories") continue;
     out[k] = typeof r[k] === "string" && r[k].trim() ? r[k] : v;
   }
   const rm = Array.isArray(r.metrics) ? r.metrics : [];
@@ -358,6 +367,12 @@ function mergeContent(raw) {
     const m = rm[i] || {};
     return { value: String(m.value || "").trim() || d.value, label: String(m.label || "").trim() || d.label };
   });
+  // Categories: the tabs above the guides, in this order.
+  const seenCat = new Set();
+  out.categories = (Array.isArray(r.categories) ? r.categories : [])
+    .map((c) => String(c || "").trim().slice(0, CAT_MAX))
+    .filter((c) => c && !seenCat.has(c.toLowerCase()) && seenCat.add(c.toLowerCase()));
+  if (!out.categories.length) out.categories = [...DEFAULT_CONTENT.categories];
   // Social links: an empty box hides that icon.
   const rs = r.socials && typeof r.socials === "object" ? r.socials : {};
   out.socials = {};
@@ -426,8 +441,8 @@ function coverArt(kind) {
 const coverSrc = (g) => g.coverPreview || g.cover || coverArt(g.art);
 
 /* ---------------- data ---------------- */
-const CATS = ["Home Safety", "Business & Hustle", "Personal Finance", "Health & Family"];
-const FILTERS = [["All", ""], ["Home Safety", "Home Safety"], ["Business", "Business & Hustle"], ["Finance", "Personal Finance"], ["Health", "Health & Family"]];
+// Categories are edited in Admin > Site text.
+const filters = () => [[C.allTab, ""], ...C.categories.map((c) => [c, c])];
 /* ---------------- Supabase data layer ---------------- */
 const sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: "pdfstore-auth" },
@@ -438,7 +453,7 @@ const fromRow = (r) => ({
   bullets: r.bullets || [], cover: r.cover_url || null, coverPath: r.cover_path || null, art: r.art,
   pdf: r.pdf_path ? { path: r.pdf_path, name: r.pdf_name, size: r.pdf_size } : null,
   pages: r.pages ?? "", price: r.price, compareAt: r.compare_at ?? "", readTime: r.read_time,
-  checkoutUrl: r.checkout_url || "", usePaystack: r.use_paystack, status: r.status, sales: r.sales, markets: r.markets || {},
+  checkoutUrl: r.checkout_url || "", usePaystack: r.use_paystack, status: r.status, sales: r.sales, markets: r.markets || {}, currency: r.currency || "USD",
   createdAt: Date.parse(r.created_at), updatedAt: Date.parse(r.updated_at),
 });
 const toRow = (g) => ({
@@ -446,7 +461,7 @@ const toRow = (g) => ({
   bullets: g.bullets, cover_url: g.cover || null, cover_path: g.coverPath || null, art: g.art,
   pdf_path: g.pdf ? g.pdf.path : null, pdf_name: g.pdf ? g.pdf.name : null, pdf_size: g.pdf ? g.pdf.size : null,
   pages: Number(g.pages) || null, price: Number(g.price) || 0, compare_at: Number(g.compareAt) || null,
-  read_time: g.readTime, checkout_url: g.checkoutUrl || null, use_paystack: !!g.usePaystack, status: g.status, markets: g.markets || {},
+  read_time: g.readTime, checkout_url: g.checkoutUrl || null, use_paystack: !!g.usePaystack, status: g.status, markets: g.markets || {}, currency: g.currency || PRODUCT_DEFAULT,
 });
 async function fetchGuides() {
   const { data, error } = await sb.from("guides").select("*").order("updated_at", { ascending: false });
@@ -479,7 +494,7 @@ const wordmarkLink = (cls = "") => `<a class="wordmark-link ${cls}" href="/" ari
 
 function guideCard(g, linked = true) {
   const tag = linked ? "a" : "div";
-  const pp = priceFor(g, linked ? VIEW_CUR : BASE);
+  const pp = priceFor(g, linked ? VIEW_CUR : ownCur(g));
   const href = linked ? ` href="/guides/${encodeURIComponent(g.slug)}"` : "";
   return `<${tag} class="g-card"${href}>
     <div class="g-cover"><img src="${esc(coverSrc(g))}" alt="${esc(g.title)} cover" loading="lazy"></div>
@@ -532,8 +547,7 @@ function renderHome() {
         <nav class="hero-links" aria-label="Main">
           <a href="/" data-cat-link="">Home</a>
           <a href="/" data-cat-link="" data-scroll="1">All Guides</a>
-          <a href="/" data-cat-link="Home Safety" data-scroll="1">Home Safety</a>
-          <a href="/" data-cat-link="Business & Hustle" data-scroll="1">Business</a>
+          ${C.categories.slice(0, 2).map((c) => `<a href="/" data-cat-link="${esc(c)}" data-scroll="1">${esc(c)}</a>`).join("")}
         </nav>
         <div class="nav-right">${currencyPicker("on-coral")}<button class="pill-btn" data-action="scroll-catalog">${esc(C.heroButton)} <span class="arrow">↗</span></button></div>
       </header>
@@ -559,7 +573,7 @@ function renderHome() {
     <section class="panel" id="catalog">
       <h2 class="display section-title">${rich(C.catalogTitle)}</h2>
       <div class="catalog-filter" role="tablist" aria-label="Filter guides by category">
-        ${FILTERS.map(([label, val]) => `<button class="filter-pill ${homeCat === val ? "active" : ""}" data-home-filter="${esc(val)}" role="tab" aria-selected="${homeCat === val}">${label}</button>`).join("")}
+        ${filters().map(([label, val]) => `<button class="filter-pill ${homeCat === val ? "active" : ""}" data-home-filter="${esc(val)}" role="tab" aria-selected="${homeCat === val}">${esc(label)}</button>`).join("")}
       </div>
       <div class="grid" id="home-grid"></div>
     </section>
@@ -572,6 +586,7 @@ function renderHome() {
 function renderHomeGrid() {
   const grid = document.getElementById("home-grid");
   if (!grid) return;
+  if (homeCat && !C.categories.includes(homeCat)) homeCat = "";
   const list = published().filter((g) => !homeCat || g.category === homeCat);
   grid.innerHTML = list.length ? list.map((g) => guideCard(g)).join("") : `<div class="empty-state">No guides here yet. Check back soon.</div>`;
   document.querySelectorAll("[data-home-filter]").forEach((b) => {
@@ -633,7 +648,7 @@ function renderGuide(slug) {
           <ul class="checklist">${bullets.map((b) => `<li><span class="check">${I.check}</span><span>${esc(b)}</span></li>`).join("")}</ul></div>` : ""}
         ${cta}
         <div class="pay-strip">${I.lock}<span>${esc(C.payNote)}</span></div>
-        ${pp.cur !== BASE && !pp.ownLink && !popupMatches ? `<p class="price-note">Converted from ${fmt(g.price, BASE)} at today’s rate. You’ll see the exact amount on the checkout page.</p>` : ""}
+        ${pp.cur !== ownCur(g) && !pp.ownPrice && !pp.ownLink && !popupMatches ? `<p class="price-note">Converted from ${fmt(g.price, ownCur(g))} at today’s rate. You’ll see the exact amount on the checkout page.</p>` : ""}
       </div>
     </section>
     ${others.length ? `<section class="panel">
@@ -683,7 +698,9 @@ function startPaystack(id) {
   const g = loadGuides().find((x) => x.id === id);
   if (!g) return;
   const local = priceFor(g);
-  const pay = PAYSTACK_CURRENCIES.includes(local.cur) ? local : priceFor(g, BASE);
+  // Paystack only takes some currencies. Use the buyer's if we can, then the guide's own, then US dollars.
+  const pay = PAYSTACK_CURRENCIES.includes(local.cur) ? local
+    : PAYSTACK_CURRENCIES.includes(ownCur(g)) ? priceFor(g, ownCur(g)) : priceFor(g, "USD");
   openModal(`<div class="m-ico ok">${I.lock}</div>
     <h3>Where should we send your PDF?</h3>
     <p>Enter your email. We’ll send your download link right after you pay.</p>
@@ -806,6 +823,8 @@ const CONTENT_FORM = [
   ]],
   ["Guides section", [
     ["catalogTitle", "Heading above the guides", "input"],
+    ["allTab", "Name of the first tab (shows every guide)", "input"],
+    ["__categories"],
   ]],
   ["Product page", [
     ["trustBadge", "Badge on the cover image", "input"],
@@ -849,7 +868,7 @@ function renderSiteEditor() {
     + `<p class="field-help">Leave a box empty to hide that icon.</p>`;
   const section = ([title, fields], n) => `<section class="card-block form-card">
       <h2 class="form-h"><span class="num">${n}</span> ${esc(title)}</h2>
-      ${fields.map((f) => f[0] === "__metrics" ? metricsHtml() : f[0] === "__socials" ? socialsHtml() : field(f)).join("")}
+      ${fields.map((f) => f[0] === "__metrics" ? metricsHtml() : f[0] === "__socials" ? socialsHtml() : f[0] === "__categories" ? `<div data-cats></div>` : field(f)).join("")}
     </section>`;
   const left = CONTENT_FORM.slice(0, 4), right = CONTENT_FORM.slice(4);
 
@@ -870,8 +889,62 @@ function renderSiteEditor() {
     </form>`);
 
   const form = app.querySelector("[data-form=site]");
+
+  /* --- category tabs --- */
+  const guideCount = (name) => loadGuides().filter((g) => g.category === name).length;
+  // Each row remembers the name it was loaded with, so a rename can move its guides along.
+  let cats = d.categories.map((name) => ({ name, orig: name }));
+  const renderCats = () => {
+    form.querySelector("[data-cats]").innerHTML = `<div class="field"><span class="field-label">Categories <span class="hint">the tabs buyers use to filter guides</span></span>
+      <div class="cat-rows">${cats.map((c, i) => {
+        const n = c.orig ? guideCount(c.orig) : 0;
+        return `<div class="cat-row">
+          <span class="cat-num">${i + 1}</span>
+          <input class="input" data-cat="${i}" value="${esc(c.name)}" maxlength="${CAT_MAX}" placeholder="e.g. Parenting" aria-label="Category ${i + 1} name">
+          <span class="cat-count">${n ? `${n} guide${n === 1 ? "" : "s"}` : "No guides"}</span>
+          <span class="cat-btns">
+            <button type="button" class="icon-btn" data-cat-move="-1" data-i="${i}" aria-label="Move up" ${i === 0 ? "disabled" : ""}>↑</button>
+            <button type="button" class="icon-btn" data-cat-move="1" data-i="${i}" aria-label="Move down" ${i === cats.length - 1 ? "disabled" : ""}>↓</button>
+            <button type="button" class="icon-btn" data-cat-remove="${i}" aria-label="Remove ${esc(c.name || "category")}">${I.x}</button>
+          </span></div>`;
+      }).join("")}</div>
+      <button type="button" class="add-bullet" data-action="add-cat">+ Add a category</button>
+      <p class="field-help">The first two also show in the menu at the top of the homepage. Renaming a category moves its guides with it.</p></div>`;
+  };
+  renderCats();
+  form.addEventListener("input", (e) => {
+    if (e.target.dataset.cat != null) cats[+e.target.dataset.cat].name = e.target.value;
+  });
+  form.addEventListener("click", (e) => {
+    const mv = e.target.closest("[data-cat-move]"), rm = e.target.closest("[data-cat-remove]");
+    if (e.target.closest("[data-action=add-cat]")) {
+      cats.push({ name: "", orig: null }); renderCats();
+      const inputs = form.querySelectorAll("[data-cat]"); inputs[inputs.length - 1].focus();
+    } else if (mv) {
+      const i = +mv.dataset.i, j = i + Number(mv.dataset.catMove);
+      [cats[i], cats[j]] = [cats[j], cats[i]]; renderCats();
+      const b = form.querySelector(`[data-cat-move="${mv.dataset.catMove}"][data-i="${j}"]`); if (b && !b.disabled) b.focus();
+    } else if (rm) {
+      const i = +rm.dataset.catRemove, c = cats[i], n = c.orig ? guideCount(c.orig) : 0;
+      if (cats.length === 1) return toast("Keep at least one category.", "bad");
+      if (n) return toast(`${n} guide${n === 1 ? " is" : "s are"} in “${c.orig}”. Move ${n === 1 ? "it" : "them"} to another category first.`, "bad");
+      cats.splice(i, 1); renderCats();
+    }
+  });
+  // Checks the list and returns an error message, or "" when it's fine.
+  const checkCats = () => {
+    const seen = new Set();
+    for (const c of cats) {
+      const name = c.name.trim();
+      if (!name) return "A category name is empty. Type a name or remove that row.";
+      if (seen.has(name.toLowerCase())) return `“${name}” is in the list twice.`;
+      seen.add(name.toLowerCase());
+    }
+    return "";
+  };
+
   const collect = () => {
-    const out = { metrics: [], socials: {} };
+    const out = { metrics: [], socials: {}, categories: cats.map((c) => c.name.trim()) };
     form.querySelectorAll("[data-key]").forEach((el) => { out[el.dataset.key] = el.value.trim(); });
     for (let i = 0; i < METRIC_COUNT; i++) {
       out.metrics.push({
@@ -891,16 +964,26 @@ function renderSiteEditor() {
       form.querySelector(`[data-metric="${i}"][data-part=label]`).value = m.label;
     });
     form.querySelectorAll("[data-social]").forEach((el) => { el.value = DEFAULT_CONTENT.socials[el.dataset.social]; });
+    // Keep categories that still have guides, so no guide is left without a tab.
+    const keep = cats.filter((c) => c.orig && guideCount(c.orig) && !DEFAULT_CONTENT.categories.includes(c.name.trim()));
+    cats = [...DEFAULT_CONTENT.categories.map((name) => cats.find((c) => c.orig === name) ? { name, orig: name } : { name, orig: null }), ...keep];
+    renderCats();
     toast("Original text filled in. Click save to use it.");
   });
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const catErr = checkCats();
+    if (catErr) {
+      form.querySelector("[data-cats]").scrollIntoView({ behavior: "smooth", block: "center" });
+      toast(catErr, "bad");
+      return;
+    }
     const content = collect();
     const bad = Object.entries(content.socials).find(([, v]) => v && !/^https?:\/\/\S+$/i.test(v));
     if (bad) {
       const el = form.querySelector(`[data-social="${bad[0]}"]`);
       el.focus(); el.scrollIntoView({ behavior: "smooth", block: "center" });
-      toast("Social links need to start with https://", "err");
+      toast("Social links need to start with https://", "bad");
       return;
     }
     const btns = form.querySelectorAll(".save-bar .btn");
@@ -908,10 +991,18 @@ function renderSiteEditor() {
     const submit = form.querySelector("[type=submit]");
     const label = submit.textContent;
     submit.textContent = "SAVING…";
-    const { error } = await sb.from("site_content").upsert({ id: 1, content });
+    // Renamed categories: move their guides to the new name first.
+    const renames = cats.filter((c) => c.orig && c.name.trim() !== c.orig && guideCount(c.orig));
+    let error = null;
+    for (const c of renames) {
+      ({ error } = await sb.from("guides").update({ category: c.name.trim() }).eq("category", c.orig));
+      if (error) break;
+    }
+    if (!error) ({ error } = await sb.from("site_content").upsert({ id: 1, content }));
     btns.forEach((b) => (b.disabled = false));
     submit.textContent = label;
-    if (error) { toast(dbError(error), "err"); return; }
+    if (error) { toast(dbError(error), "bad"); return; }
+    if (renames.length) await fetchGuides();
     RAW_CONTENT = content;
     applyContent(content);
     toast("Saved. Your site is updated.");
@@ -926,7 +1017,11 @@ function renderAdmin() {
   const list = loadGuides();
   const live = list.filter((g) => g.status === "published");
   const orders = list.reduce((s, g) => s + (Number(g.sales) || 0), 0);
-  const revenue = list.reduce((s, g) => s + (Number(g.sales) || 0) * (Number(g.price) || 0), 0);
+  // Guides can be priced in different currencies, so add revenue up in one: the default product currency.
+  const revenue = list.reduce((s, g) => {
+    const v = convertBetween((Number(g.sales) || 0) * (Number(g.price) || 0), ownCur(g), PRODUCT_DEFAULT);
+    return s + (v == null ? 0 : v);
+  }, 0);
   const top = [...list].sort((a, b) => (b.sales || 0) - (a.sales || 0))[0];
 
   app.innerHTML = adminShell(`
@@ -935,7 +1030,7 @@ function renderAdmin() {
     <div class="kpis">
       <div class="kpi"><div class="kpi-label">Total Active PDFs</div><div class="kpi-num">${live.length}<small>Guides</small></div><div class="kpi-sub">${list.length - live.length} in draft</div></div>
       <div class="kpi"><div class="kpi-label">Total PDF Sales</div><div class="kpi-num">${orders.toLocaleString(LOCALE)}<small>Orders</small></div><div class="kpi-sub">All time</div></div>
-      <div class="kpi"><div class="kpi-label">Total Revenue (${esc(CURRENCY)})</div><div class="kpi-num">${naira(revenue)}</div><div class="kpi-sub">Orders × current price</div></div>
+      <div class="kpi"><div class="kpi-label">Total Revenue (${esc(PRODUCT_DEFAULT)})</div><div class="kpi-num">${fmt(Math.round(revenue), PRODUCT_DEFAULT)}</div><div class="kpi-sub">Orders × current price</div></div>
       <div class="kpi"><div class="kpi-label">Top Converting Guide</div>
         ${top ? `<div class="kpi-top">${esc(top.title)}</div><div class="kpi-sub">${(top.sales || 0).toLocaleString(LOCALE)} orders</div>` : `<div class="kpi-top">No sales yet</div>`}</div>
     </div>
@@ -947,7 +1042,7 @@ function renderAdmin() {
       </div>
       <div class="toolbar">
         <div class="search">${I.search}<input class="input" type="search" placeholder="Search by title or slug…" value="${esc(adminQ)}" data-admin-search aria-label="Search guides"></div>
-        <div class="filters">${FILTERS.map(([label, val]) => `<button class="filter-pill ${adminCat === val ? "active" : ""}" data-admin-filter="${esc(val)}">${label}</button>`).join("")}</div>
+        <div class="filters">${filters().map(([label, val]) => `<button class="filter-pill ${adminCat === val ? "active" : ""}" data-admin-filter="${esc(val)}">${esc(label)}</button>`).join("")}</div>
       </div>
       <div class="rows">
         <div class="rows-head"><span>Banner</span><span>Guide &amp; Meta ad link</span><span>Price</span><span>Status</span><span style="text-align:right">Actions</span></div>
@@ -982,7 +1077,7 @@ function renderAdminRows() {
         </div>
         <div class="row-meta"><span class="cat-tag">${esc(g.category)}</span>${noPay ? `<span class="warn-tag">No checkout link</span>` : ""}</div>
       </div>
-      <div class="c-price row-price">${naira(g.price)}${g.compareAt > g.price ? `<s>${naira(g.compareAt)}</s>` : ""}<small>${esc(g.pages)} Pages • ${(g.sales || 0).toLocaleString(LOCALE)} sold</small></div>
+      <div class="c-price row-price">${fmt(g.price, ownCur(g))}${g.compareAt > g.price ? `<s>${fmt(g.compareAt, ownCur(g))}</s>` : ""}<small>${esc(g.pages)} Pages • ${(g.sales || 0).toLocaleString(LOCALE)} sold</small></div>
       <div class="c-status"><button class="status ${live ? "live" : "draft"}" data-action="toggle-status" data-id="${esc(g.id)}" role="switch" aria-checked="${live}" title="Click to ${live ? "hide" : "publish"}">
         <span class="knob"></span>${live ? "Published / Live" : "Draft / Hidden"}</button></div>
       <div class="row-actions">
@@ -1039,10 +1134,18 @@ async function copyText(text) {
 }
 
 /* ---------------- ADMIN: UPLOAD / EDIT ---------------- */
+// Every currency we have a rate for, with the common ones first.
+const PRODUCT_CURS_FN = () => [...new Set([PRODUCT_DEFAULT, ...PICKER, ...Object.keys(RATES).sort()])].filter((c) => c === "USD" || RATES[c]);
+let PRODUCT_CURS = [];
+// An example price for the placeholder, written in the chosen currency (based on a Naira amount).
+function pricePlaceholder(cur, ngn) {
+  const v = convertBetween(ngn, "NGN", cur);
+  return v == null ? "" : String(cur === "NGN" ? ngn : nicePrice(v));
+}
 function blankGuide() {
-  return { id: crypto.randomUUID(), title: "", slug: "", category: CATS[0], summary: "", urgency: "", bullets: ["", "", ""],
+  return { id: crypto.randomUUID(), title: "", slug: "", category: C.categories[0], summary: "", urgency: "", bullets: ["", "", ""],
     cover: null, art: ART_KEYS[Math.floor(Math.random() * ART_KEYS.length)], pdf: null, pages: "", price: "", compareAt: "",
-    readTime: "5-Min Read", checkoutUrl: "", usePaystack: false, markets: {}, status: "draft", sales: 0, createdAt: Date.now(), updatedAt: Date.now() };
+    readTime: "5-Min Read", checkoutUrl: "", usePaystack: false, markets: {}, currency: PRODUCT_DEFAULT, status: "draft", sales: 0, createdAt: Date.now(), updatedAt: Date.now() };
 }
 const SUMMARY_MAX = 120;
 
@@ -1052,6 +1155,9 @@ function renderEditor(id) {
   if (id && !existing) { app.innerHTML = adminShell(`<div class="notfound"><div><h1 class="display">Guide not found</h1><p>It may have been deleted.</p><a class="btn btn-cobalt" href="/admin">Back to dashboard</a></div></div>`); return; }
   const d = existing ? JSON.parse(JSON.stringify(existing)) : blankGuide();
   if (!Array.isArray(d.bullets) || !d.bullets.length) d.bullets = [""];
+  if (!d.currency) d.currency = PRODUCT_DEFAULT;
+  PRODUCT_CURS = PRODUCT_CURS_FN();
+  if (!PRODUCT_CURS.includes(d.currency)) PRODUCT_CURS.unshift(d.currency);
   const mkRows = Object.entries(d.markets || {}).map(([cur, v]) => ({ cur, price: v.price ?? "", url: v.url ?? "" }));
   let slugTouched = !!existing;
   document.title = `${existing ? "Edit" : "Upload"} PDF | Admin`;
@@ -1074,7 +1180,8 @@ function renderEditor(id) {
             <div class="hint" data-ad-url></div>
             <div class="err" data-err="slug"></div></div>
           <div class="field"><label for="f-cat">Category Tag</label>
-            <select class="select" id="f-cat" name="category">${CATS.map((c) => `<option ${c === d.category ? "selected" : ""}>${c}</option>`).join("")}</select></div>
+            <select class="select" id="f-cat" name="category">${(C.categories.includes(d.category) ? C.categories : [d.category, ...C.categories]).map((c) => `<option value="${esc(c)}" ${c === d.category ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
+            <p class="field-help">Add or rename categories in <a class="text-link" href="/admin/site">Site text</a>.</p></div>
           <div class="field"><label for="f-sum">Short Card Description <span class="counter" data-counter></span></label>
             <textarea class="textarea" id="f-sum" name="summary" rows="2" maxlength="${SUMMARY_MAX}" placeholder="2-line hook shown on the homepage card">${esc(d.summary)}</textarea>
             <div class="err" data-err="summary"></div></div>
@@ -1112,14 +1219,18 @@ function renderEditor(id) {
 
         <section class="card-block form-card">
           <h2 class="form-h"><span class="num">3</span> Pricing &amp; checkout</h2>
+          <div class="field"><label for="f-cur">Product currency <span class="hint">the currency you set this price in</span></label>
+            <select class="select" id="f-cur" name="currency">${PRODUCT_CURS.map((c) => `<option value="${c}" ${c === d.currency ? "selected" : ""}>${c} · ${esc(curName(c))}</option>`).join("")}</select>
+            <p class="field-help">Buyers who use this currency pay exactly this price. Everyone else sees it in their own currency at today’s rate, rounded to a clean number.</p></div>
           <div class="two">
-            <div class="field"><label for="f-price">Price (${esc(CURRENCY)})</label>
-              <div class="prefix-input price-prefix"><span>${esc(CUR_SYMBOL)}</span><input class="input" id="f-price" name="price" type="number" min="0" step="0.01" inputmode="decimal" value="${esc(d.price)}" placeholder="9.99"></div>
+            <div class="field"><label for="f-price">Price (<span data-cur-code>${esc(d.currency)}</span>)</label>
+              <div class="prefix-input price-prefix"><span data-cur-sym>${esc(symbolOf(d.currency))}</span><input class="input" id="f-price" name="price" type="number" min="0" step="0.01" inputmode="decimal" value="${esc(d.price)}" placeholder="${pricePlaceholder(d.currency, 2499)}"></div>
               <div class="err" data-err="price"></div></div>
-            <div class="field"><label for="f-cmp">Compare-At Price <span class="hint">optional</span></label>
-              <div class="prefix-input price-prefix"><span>${esc(CUR_SYMBOL)}</span><input class="input" id="f-cmp" name="compareAt" type="number" min="0" step="0.01" inputmode="decimal" value="${esc(d.compareAt)}" placeholder="19"></div>
+            <div class="field"><label for="f-cmp">Compare-At Price (<span data-cur-code>${esc(d.currency)}</span>) <span class="hint">optional</span></label>
+              <div class="prefix-input price-prefix"><span data-cur-sym>${esc(symbolOf(d.currency))}</span><input class="input" id="f-cmp" name="compareAt" type="number" min="0" step="0.01" inputmode="decimal" value="${esc(d.compareAt)}" placeholder="${pricePlaceholder(d.currency, 5000)}"></div>
               <div class="err" data-err="compareAt"></div></div>
           </div>
+          <div class="local-preview" data-local-preview></div>
           <div class="field"><label for="f-url">Payment / Checkout Link <span class="hint">Stripe, Paystack, Gumroad or any payment page</span></label>
             <input class="input" id="f-url" name="checkoutUrl" type="url" value="${esc(d.checkoutUrl)}" placeholder="https://buy.stripe.com/your-guide" spellcheck="false" autocapitalize="off">
             <div class="err" data-err="checkoutUrl"></div></div>
@@ -1128,7 +1239,7 @@ function renderEditor(id) {
             <label class="switch"><input type="checkbox" name="usePaystack" ${d.usePaystack ? "checked" : ""}><span class="track"></span></label>
           </div>
           <div class="field"><span class="field-label">Prices and links for other currencies <span class="hint">optional</span></span>
-            <p class="field-help">Buyers already see your price turned into their own currency. Add a currency here only if you want to set your own price for it, or send those buyers to a different checkout, like a Paystack link for NGN.</p>
+            <p class="field-help">Buyers already see your price turned into their own currency. Add a currency here only if you want to set your own price for it, or send those buyers to a different checkout, like a Stripe link for USD.</p>
             <div class="markets" data-markets></div>
             <button type="button" class="add-bullet" data-action="add-market">+ Add a currency</button>
             <div class="err" data-err="markets"></div></div>
@@ -1178,18 +1289,34 @@ function renderEditor(id) {
       <span style="display:flex;gap:6px">${p.path && !d.pdfFile ? `<button type="button" class="btn btn-ghost btn-sm" data-action="open-pdf">Open</button>` : ""}
       <button type="button" class="icon-btn" data-action="remove-pdf" aria-label="Remove PDF">${I.x}</button></span></div>` : "";
   };
-  const MARKET_CURS = [...new Set([...PICKER, ...Object.keys(RATES).sort()])].filter((c) => c !== BASE);
+  const marketCurs = () => PRODUCT_CURS.filter((c) => c !== d.currency);
+  // Shows what buyers in a few big markets will see, so the admin can check the conversion.
+  const renderLocalPreview = () => {
+    const box = $("[data-local-preview]");
+    if (!(Number(d.price) > 0)) { box.innerHTML = ""; return; }
+    const sample = ["NGN", "USD", "GBP", "EUR", "INR", "GHS", "KES"].filter((c) => c !== d.currency && rateOf(c)).slice(0, 5);
+    box.innerHTML = `<span class="lp-label">Buyers will see about</span>
+      <span class="lp-list">${sample.map((c) => { const pp = priceFor(d, c); return `<span class="lp-chip"><b>${esc(fmt(pp.amount, pp.cur))}</b> ${c}</span>`; }).join("")}</span>`;
+  };
+  const updateCurrencyBits = () => {
+    form.querySelectorAll("[data-cur-code]").forEach((el) => (el.textContent = d.currency));
+    form.querySelectorAll("[data-cur-sym]").forEach((el) => (el.textContent = symbolOf(d.currency)));
+    $("#f-price").placeholder = pricePlaceholder(d.currency, 2499);
+    $("#f-cmp").placeholder = pricePlaceholder(d.currency, 5000);
+    renderLocalPreview(); renderMarkets(); updatePreview();
+  };
   const renderMarkets = () => {
+    const curs = marketCurs();
     $("[data-markets]").innerHTML = mkRows.map((r, i) => {
-      const auto = convert(d.price, r.cur);
+      const auto = convertBetween(d.price, d.currency, r.cur);
       return `<div class="market-row">
-        <select class="select" data-mk="${i}" data-mk-field="cur" aria-label="Currency">${MARKET_CURS.map((c) => `<option ${c === r.cur ? "selected" : ""}>${c}</option>`).join("")}</select>
+        <select class="select" data-mk="${i}" data-mk-field="cur" aria-label="Currency">${(curs.includes(r.cur) ? curs : [r.cur, ...curs]).map((c) => `<option ${c === r.cur ? "selected" : ""}>${c}</option>`).join("")}</select>
         <input class="input" data-mk="${i}" data-mk-field="price" type="number" min="0" step="0.01" inputmode="decimal" value="${esc(r.price)}" placeholder="${auto != null && d.price ? "Auto: " + esc(fmt(nicePrice(auto), r.cur)) : "Price"}" aria-label="Price in ${esc(r.cur)}">
         <input class="input" data-mk="${i}" data-mk-field="url" type="url" value="${esc(r.url)}" placeholder="Checkout link (uses main link if empty)" spellcheck="false" autocapitalize="off" aria-label="Checkout link for ${esc(r.cur)}">
         <button type="button" class="icon-btn" data-action="remove-market" data-i="${i}" aria-label="Remove ${esc(r.cur)}">${I.x}</button></div>`;
     }).join("");
   };
-  updatePreview(); updateCounter(); updateAdUrl(); updateCoverActions(); renderBullets(); renderPdfMeta(); renderMarkets();
+  updatePreview(); updateCounter(); updateAdUrl(); updateCoverActions(); renderBullets(); renderPdfMeta(); renderMarkets(); renderLocalPreview();
 
   /* --- inputs --- */
   form.addEventListener("input", (e) => {
@@ -1198,6 +1325,7 @@ function renderEditor(id) {
     if (t.dataset.mk != null) { mkRows[+t.dataset.mk][t.dataset.mkField] = t.value; clearErr("markets"); if (t.dataset.mkField === "cur") renderMarkets(); return; }
     if (!t.name) return;
     if (t.name === "usePaystack") d.usePaystack = t.checked;
+    else if (t.name === "currency") { d.currency = t.value; clearErr("markets"); updateCurrencyBits(); return; }
     else if (t.name === "pages") d.pages = t.value === "" ? "" : Math.max(0, Math.round(Number(t.value)));
     else if (["price", "compareAt"].includes(t.name)) d[t.name] = t.value === "" ? "" : Math.max(0, Math.round(Number(t.value) * 100) / 100);
     else d[t.name] = t.value;
@@ -1232,7 +1360,7 @@ function renderEditor(id) {
     if (a === "save-draft") save("draft");
     if (a === "add-market") {
       const used = mkRows.map((r) => r.cur);
-      mkRows.push({ cur: MARKET_CURS.find((c) => !used.includes(c)) || MARKET_CURS[0], price: "", url: "" });
+      mkRows.push({ cur: marketCurs().find((c) => !used.includes(c)) || marketCurs()[0], price: "", url: "" });
       renderMarkets();
     }
     if (a === "remove-market") { mkRows.splice(+b.dataset.i, 1); renderMarkets(); }
@@ -1294,6 +1422,7 @@ function renderEditor(id) {
     const seen = new Set();
     for (const r of mkRows) {
       if (seen.has(r.cur)) { errs.markets = `You added ${r.cur} twice. Remove one of them.`; break; }
+      if (r.cur === d.currency) { errs.markets = `${r.cur} is already this guide’s main currency. Remove that row.`; break; }
       seen.add(r.cur);
       if (r.url && !/^https:\/\/[^\s]+\.[^\s]+/i.test(r.url.trim())) { errs.markets = `The ${r.cur} checkout link needs to be a full https:// link.`; break; }
       if (r.price !== "" && !(Number(r.price) > 0)) { errs.markets = `The ${r.cur} price needs to be more than 0, or leave it empty.`; break; }
