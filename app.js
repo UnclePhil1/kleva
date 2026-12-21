@@ -1090,9 +1090,10 @@ function renderEditor(id) {
       <div class="col">
         <section class="card-block form-card">
           <h2 class="form-h"><span class="num">2</span> Files</h2>
-          <div class="field"><span class="field-label">Meta Ad Banner / Cover Image <span class="hint">16:10 works best (e.g. 1200×750)</span></span>
+          <div class="field"><span class="field-label">Meta Ad Banner / Cover Image <span class="hint">any size, shown in full</span></span>
             <label class="drop" data-drop="cover"><input type="file" accept="image/png,image/jpeg,image/webp" hidden data-file="cover">
-              ${I.image}<strong>Drag &amp; drop your ad banner</strong><span>or click to pick a PNG, JPG or WebP</span></label>
+              ${I.image}<strong>Drag &amp; drop your ad banner</strong><span>or click to pick a PNG, JPG or WebP. Tall fliers like 1080×1350 are kept whole.</span></label>
+            <div data-cover-full></div>
             <div class="preview-wrap"><div class="preview-label"><span>Live storefront card preview</span><span data-cover-actions></span></div><div data-preview></div></div>
           </div>
           <div class="field"><span class="field-label">PDF File</span>
@@ -1150,7 +1151,18 @@ function renderEditor(id) {
     c.textContent = `${n}/${SUMMARY_MAX}`; c.classList.toggle("over", n > SUMMARY_MAX - 10);
   };
   const updateAdUrl = () => { $("[data-ad-url]").textContent = d.slug ? "Ad link: " + adLink(d.slug) : ""; };
+  // Shows the banner at its real shape, with its size, so nothing is hidden.
+  const updateCoverFull = () => {
+    const box = $("[data-cover-full]"), src = d.coverPreview || d.cover;
+    if (!src) { box.innerHTML = ""; return; }
+    box.innerHTML = `<figure class="cover-full"><div class="cover-full-frame"><img src="${esc(src)}" alt="Your banner"></div>
+      <figcaption><span data-cover-size>Reading size…</span><span>Shown in full. Nothing is cut off.</span></figcaption></figure>`;
+    const img = box.querySelector("img");
+    const done = () => { const el = box.querySelector("[data-cover-size]"); if (el && img.naturalWidth) el.textContent = `${img.naturalWidth} × ${img.naturalHeight} px`; };
+    if (img.complete) done(); else img.addEventListener("load", done, { once: true });
+  };
   const updateCoverActions = () => {
+    updateCoverFull();
     $("[data-cover-actions]").innerHTML = (d.cover || d.coverPreview) ? `<button type="button" class="text-link" style="border:0;background:none;color:var(--red);font-size:11.5px;font-weight:800;padding:0" data-action="remove-cover">REMOVE IMAGE</button>` : "Placeholder art";
   };
   const renderBullets = () => {
@@ -1350,7 +1362,7 @@ function renderEditor(id) {
   }
 }
 
-function compressImage(file, maxW = 1200) {
+function compressImage(file, maxW = 1440) {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
     const img = new Image();
@@ -1362,7 +1374,7 @@ function compressImage(file, maxW = 1200) {
       ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
       ctx.drawImage(img, 0, 0, c.width, c.height);
       URL.revokeObjectURL(url);
-      c.toBlob((b) => (b ? resolve(b) : reject()), "image/jpeg", 0.85);
+      c.toBlob((b) => (b ? resolve(b) : reject()), "image/jpeg", 0.92);
     };
     img.onerror = () => { URL.revokeObjectURL(url); reject(); };
     img.src = url;
