@@ -18,282 +18,24 @@ const modalRoot = document.getElementById("modal-root");
 
 /* ---------------- helpers ---------------- */
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const CURRENCY = CFG.currency || "USD";
-const LOCALE = CFG.locale || "en-US";
-const naira = (n) => {
-  const v = Number(n) || 0;
-  return new Intl.NumberFormat(LOCALE, { style: "currency", currency: CURRENCY, minimumFractionDigits: v % 1 ? 2 : 0, maximumFractionDigits: 2 }).format(v);
-};
-const CUR_SYMBOL = (new Intl.NumberFormat(LOCALE, { style: "currency", currency: CURRENCY }).formatToParts(0).find((x) => x.type === "currency") || {}).value || "$";
+// Nigeria only: Naira and Nigerian number formatting everywhere.
+const LOCALE = "en-NG";
 const num = (n) => (Number(n) || 0).toLocaleString(LOCALE);
 
-/* ---------------- local currency for each visitor ----------------
-   Each guide has its own currency (picked in the editor, Naira by default).
-   Buyers in that currency see the exact price you typed.
-   Each visitor sees prices in their own currency:
-     1. /api/geo (Vercel tells us the visitor's country)
-     2. if that fails: the browser's time zone, then its language
-     3. the visitor can always change it with the currency picker
-   Rates come from the exchange_rates table, refreshed daily in Supabase. */
-const BASE = CURRENCY;
-const COUNTRY_CURRENCY = {
-  US: "USD", NG: "NGN", IN: "INR", GB: "GBP", CA: "CAD", AU: "AUD", NZ: "NZD", GH: "GHS", KE: "KES", ZA: "ZAR",
-  EG: "EGP", UG: "UGX", TZ: "TZS", RW: "RWF", CM: "XAF", SN: "XOF", CI: "XOF", BJ: "XOF", TG: "XOF", MA: "MAD",
-  ET: "ETB", ZM: "ZMW", BW: "BWP", AE: "AED", SA: "SAR", QA: "QAR", KW: "KWD", SG: "SGD", MY: "MYR", PH: "PHP",
-  ID: "IDR", PK: "PKR", BD: "BDT", LK: "LKR", NP: "NPR", JP: "JPY", KR: "KRW", CN: "CNY", HK: "HKD", TW: "TWD",
-  TH: "THB", VN: "VND", BR: "BRL", MX: "MXN", AR: "ARS", CO: "COP", CL: "CLP", PE: "PEN", JM: "JMD", TT: "TTD",
-  CH: "CHF", SE: "SEK", NO: "NOK", DK: "DKK", PL: "PLN", CZ: "CZK", HU: "HUF", RO: "RON", TR: "TRY", IL: "ILS", UA: "UAH",
-};
-"AT BE CY DE EE ES FI FR GR HR IE IT LT LU LV MT NL PT SI SK".split(" ").forEach((c) => (COUNTRY_CURRENCY[c] = "EUR"));
-const TZ_COUNTRY = {
-  "Africa/Lagos": "NG", "Asia/Kolkata": "IN", "Asia/Calcutta": "IN", "Europe/London": "GB", "Africa/Accra": "GH",
-  "Africa/Nairobi": "KE", "Africa/Johannesburg": "ZA", "Africa/Cairo": "EG", "America/Toronto": "CA", "America/Vancouver": "CA",
-  "Australia/Sydney": "AU", "Australia/Melbourne": "AU", "Pacific/Auckland": "NZ", "Asia/Dubai": "AE", "Asia/Riyadh": "SA",
-  "Asia/Singapore": "SG", "Asia/Manila": "PH", "Asia/Karachi": "PK", "Asia/Dhaka": "BD", "Asia/Tokyo": "JP",
-  "Asia/Jakarta": "ID", "Asia/Kuala_Lumpur": "MY", "America/Sao_Paulo": "BR", "America/Mexico_City": "MX",
-};
-const PICKER = ["USD", "EUR", "GBP", "NGN", "INR", "CAD", "AUD", "GHS", "KES", "ZAR", "AED", "SGD", "PHP", "PKR", "BRL", "MXN", "JPY", "EGP", "NZD", "SAR"];
-const PAYSTACK_CURRENCIES = ["NGN", "GHS", "ZAR", "KES", "USD"];
-const CUR_KEY = "kleva.currency", RATES_KEY = "kleva.rates", GEO_KEY = "kleva.country";
-const PRODUCT_DEFAULT = CFG.productCurrency || "NGN";   // currency for new guides and admin totals
-let RATES = {};          // units of each currency per 1 USD
-let VIEW_CUR = BASE;     // the currency this visitor sees
-
-const store = {
-  get(k, session) { try { return (session ? sessionStorage : localStorage).getItem(k); } catch (e) { return null; } },
-  set(k, v, session) { try { (session ? sessionStorage : localStorage).setItem(k, v); } catch (e) { /* private mode */ } },
-};
-function fmt(v, cur) {
+/* ---------------- money: Naira only ----------------
+   The store sells in Nigeria only, so every price is in Naira (NGN). */
+function fmt(v) {
   const n = Number(v) || 0;
-  let digits = 2;
-  try { digits = new Intl.NumberFormat(LOCALE, { style: "currency", currency: cur }).resolvedOptions().maximumFractionDigits; } catch (e) { /* unknown code */ }
-  try {
-    return new Intl.NumberFormat(LOCALE, { style: "currency", currency: cur, currencyDisplay: "narrowSymbol",
-      minimumFractionDigits: n % 1 && digits ? 2 : 0, maximumFractionDigits: digits ? 2 : 0 }).format(n);
-  } catch (e) { return cur + " " + n.toLocaleString(LOCALE); }
+  return new Intl.NumberFormat("en-NG", { style: "currency", currency: "NGN", currencyDisplay: "narrowSymbol",
+    minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 }).format(n);
 }
-function symbolOf(cur) {
-  try {
-    const part = new Intl.NumberFormat(LOCALE, { style: "currency", currency: cur, currencyDisplay: "narrowSymbol" }).formatToParts(0).find((x) => x.type === "currency");
-    return part ? part.value : cur;
-  } catch (e) { return cur; }
-}
-const rateOf = (c) => (c === "USD" ? 1 : RATES[c]);
-// Turns an amount in one currency into another using today's rates. null if a rate is missing.
-function convertBetween(amount, from, to) {
-  if (from === to) return Number(amount) || 0;
-  const rf = rateOf(from), rt = rateOf(to);
-  if (!rf || !rt) return null;
-  return (Number(amount) || 0) * rt / rf;
-}
-const ownCur = (g) => (g && g.currency) || "USD";
-// Turn a raw converted number into a clean shop price: 8.27 -> 8.99, 743 -> 749, 13,847 -> 13,900
-function nicePrice(v) {
-  if (v < 20) return Math.max(0.99, Math.ceil(v) - 0.01);
-  if (v < 200) return Math.ceil(v) - 0.01;
-  if (v < 2000) return Math.ceil(v / 10) * 10 - 1;
-  if (v < 20000) return Math.ceil(v / 100) * 100;
-  return Math.ceil(v / 1000) * 1000;
-}
-// The price a visitor should see for a guide, plus which checkout link to use.
-function priceFor(g, cur = VIEW_CUR) {
-  const own = ownCur(g);
-  const m = (g.markets || {})[cur] || {};
-  let amount, compare = null;
-  if (cur === own) {
-    amount = Number(g.price) || 0;
-    compare = Number(g.compareAt) || null;
-  } else {
-    const conv = convertBetween(g.price, own, cur);
-    if (Number(m.price) > 0) amount = Number(m.price);
-    else if (conv == null) return priceFor(g, own);
-    else amount = nicePrice(conv);
-    const cmp = g.compareAt ? convertBetween(g.compareAt, own, cur) : null;
-    compare = cmp != null ? nicePrice(cmp) : null;
-  }
+// The price a buyer sees for a guide, plus the checkout link.
+function priceFor(g) {
+  const amount = Number(g.price) || 0;
+  let compare = Number(g.compareAt) || null;
   if (compare && compare <= amount) compare = null;
-  return { cur, amount, compare, url: m.url || g.checkoutUrl || "", ownPrice: Number(m.price) > 0, ownLink: !!m.url };
+  return { amount, compare, url: g.checkoutUrl || "" };
 }
-async function loadRates() {
-  try {
-    const cached = JSON.parse(store.get(RATES_KEY) || "null");
-    if (cached && Date.now() - cached.at < 12 * 3600000) { RATES = cached.rates; return; }
-  } catch (e) { /* ignore */ }
-  const { data, error } = await sb.from("exchange_rates").select("currency,rate");
-  if (error || !data) return;
-  RATES = Object.fromEntries(data.map((r) => [r.currency, Number(r.rate)]));
-  store.set(RATES_KEY, JSON.stringify({ at: Date.now(), rates: RATES }));
-}
-async function detectCountry() {
-  const cached = store.get(GEO_KEY, true);
-  if (cached != null) return cached;
-  let country = "";
-  try {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 1500);
-    const r = await fetch("/api/geo", { signal: ctrl.signal, cache: "no-store" });
-    clearTimeout(t);
-    if (r.ok) country = ((await r.json()).country || "").toUpperCase();
-  } catch (e) { /* offline or not on Vercel */ }
-  if (!country) {
-    try { country = TZ_COUNTRY[Intl.DateTimeFormat().resolvedOptions().timeZone] || ""; } catch (e) { /* ignore */ }
-  }
-  if (!country) {
-    const m = (navigator.language || "").match(/-([A-Z]{2})$/i);
-    if (m) country = m[1].toUpperCase();
-  }
-  store.set(GEO_KEY, country, true);
-  return country;
-}
-async function initCurrency() {
-  const ratesReady = loadRates();
-  const test = new URLSearchParams(location.search).get("country");   // e.g. ?country=IN to preview
-  const saved = store.get(CUR_KEY);
-  let cur;
-  if (test) cur = COUNTRY_CURRENCY[test.toUpperCase()] || BASE;
-  else if (saved) cur = saved;
-  else cur = COUNTRY_CURRENCY[await detectCountry()] || BASE;
-  await ratesReady;
-  VIEW_CUR = cur === BASE || RATES[cur] ? cur : BASE;
-}
-const CUR_NAMES = (() => { try { return new Intl.DisplayNames([LOCALE], { type: "currency" }); } catch (_) { return null; } })();
-const curName = (c) => { try { return (CUR_NAMES && CUR_NAMES.of(c)) || c; } catch (_) { return c; } };
-const CHEVRON = `<svg class="cur-chev" viewBox="0 0 12 8" aria-hidden="true"><path d="M1 1.5l5 5 5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-function curList() {
-  const list = PICKER.filter((c) => c === BASE || RATES[c]);
-  if (!list.includes(VIEW_CUR)) list.unshift(VIEW_CUR);
-  return list;
-}
-// The button that opens the currency menu. The menu itself is built on open (see openCurMenu).
-function currencyPicker(cls = "") {
-  if (curList().length < 2) return "";
-  return `<div class="cur-dd ${cls}">
-    <button type="button" class="cur-trigger" data-cur-trigger aria-haspopup="listbox" aria-expanded="false"
-      aria-label="Prices in ${esc(curName(VIEW_CUR))}. Change currency" title="Change currency">
-      <span class="cur-sym">${esc(symbolOf(VIEW_CUR))}</span><span class="cur-code">${VIEW_CUR}</span>${CHEVRON}</button></div>`;
-}
-
-let curMenu = null;
-const isSheet = () => window.matchMedia("(max-width: 640px)").matches;
-function closeCurMenu(refocus = true) {
-  if (!curMenu) return;
-  const { panel, backdrop, trigger } = curMenu;
-  curMenu = null;
-  panel.remove(); backdrop.remove();
-  document.body.classList.remove("cur-lock");
-  if (trigger && trigger.isConnected) {
-    trigger.setAttribute("aria-expanded", "false");
-    if (refocus) trigger.focus();
-  }
-}
-function placeCurMenu() {
-  if (!curMenu) return;
-  const { panel, trigger } = curMenu;
-  if (isSheet()) { panel.style.top = panel.style.right = panel.style.maxHeight = ""; return; }
-  const r = trigger.getBoundingClientRect();
-  const below = window.innerHeight - r.bottom - 16;
-  panel.style.top = `${Math.round(r.bottom + 8)}px`;
-  panel.style.right = `${Math.max(12, Math.round(document.documentElement.clientWidth - r.right))}px`;
-  panel.style.maxHeight = `${Math.max(220, Math.min(440, below))}px`;
-}
-function openCurMenu(trigger) {
-  closeCurMenu(false);
-  const list = curList();
-  const backdrop = document.createElement("div");
-  backdrop.className = "cur-backdrop";
-  const panel = document.createElement("div");
-  panel.className = "cur-panel";
-  panel.setAttribute("role", "dialog");
-  panel.setAttribute("aria-label", "Choose your currency");
-  panel.innerHTML = `<div class="cur-grab" aria-hidden="true"></div>
-    <div class="cur-head"><strong>Show prices in</strong>
-      <button type="button" class="cur-close" data-cur-close aria-label="Close">${I.x}</button></div>
-    <label class="cur-search">${I.search}<input type="text" data-cur-search placeholder="Search a currency" aria-label="Search a currency"
-      role="combobox" aria-expanded="true" aria-controls="cur-listbox" aria-autocomplete="list" autocomplete="off" spellcheck="false"></label>
-    <ul class="cur-list" id="cur-listbox" role="listbox" aria-label="Currencies">
-      ${list.map((c) => `<li class="cur-opt" role="option" id="cur-opt-${c}" data-cur="${c}" aria-selected="${c === VIEW_CUR}">
-        <span class="cur-opt-sym${symbolOf(c).length > 2 ? " long" : ""}">${esc(symbolOf(c))}</span>
-        <span class="cur-opt-text"><strong>${c}</strong><span>${esc(curName(c))}</span></span>
-        <span class="cur-tick">${I.check}</span></li>`).join("")}
-    </ul>
-    <p class="cur-empty" hidden>No currency matches that.</p>
-    <p class="cur-foot">Converted at today’s rate. You pay the exact amount shown at checkout.</p>`;
-  document.body.append(backdrop, panel);
-  trigger.setAttribute("aria-expanded", "true");
-  curMenu = { panel, backdrop, trigger, active: Math.max(0, list.indexOf(VIEW_CUR)) };
-  if (isSheet()) document.body.classList.add("cur-lock");
-  placeCurMenu();
-  requestAnimationFrame(() => panel.classList.add("open"));
-
-  const input = panel.querySelector("[data-cur-search]");
-  const items = [...panel.querySelectorAll(".cur-opt")];
-  const visible = () => items.filter((li) => !li.hidden);
-  const setActive = (i) => {
-    const v = visible();
-    if (!v.length) { input.removeAttribute("aria-activedescendant"); return; }
-    curMenu.active = (i + v.length) % v.length;
-    items.forEach((li) => li.classList.remove("active"));
-    const li = v[curMenu.active];
-    li.classList.add("active");
-    input.setAttribute("aria-activedescendant", li.id);
-    li.scrollIntoView({ block: "nearest" });
-  };
-  setActive(curMenu.active);
-  input.addEventListener("input", () => {
-    const q = input.value.trim().toLowerCase();
-    items.forEach((li) => {
-      const c = li.dataset.cur;
-      li.hidden = !!q && !(c.toLowerCase().includes(q) || curName(c).toLowerCase().includes(q) || symbolOf(c).toLowerCase() === q);
-    });
-    panel.querySelector(".cur-empty").hidden = visible().length > 0;
-    setActive(0);
-  });
-  input.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowDown") { e.preventDefault(); setActive(curMenu.active + 1); }
-    else if (e.key === "ArrowUp") { e.preventDefault(); setActive(curMenu.active - 1); }
-    else if (e.key === "Home") { e.preventDefault(); setActive(0); }
-    else if (e.key === "End") { e.preventDefault(); setActive(visible().length - 1); }
-    else if (e.key === "Enter") { e.preventDefault(); const li = visible()[curMenu.active]; if (li) chooseCurrency(li.dataset.cur); }
-    else if (e.key === "Tab") { closeCurMenu(false); }
-  });
-  panel.addEventListener("click", (e) => {
-    if (e.target.closest("[data-cur-close]")) return closeCurMenu();
-    const li = e.target.closest(".cur-opt");
-    if (li) chooseCurrency(li.dataset.cur);
-  });
-  panel.addEventListener("mousemove", (e) => {
-    const li = e.target.closest(".cur-opt");
-    if (li && !li.classList.contains("active")) setActive(visible().indexOf(li));
-  });
-  backdrop.addEventListener("click", () => closeCurMenu());
-  // On phones the keyboard would cover the sheet, so only jump into search on bigger screens.
-  if (!isSheet()) input.focus({ preventScroll: true }); else panel.querySelector(".cur-close").focus({ preventScroll: true });
-}
-function chooseCurrency(c) {
-  closeCurMenu(false);
-  if (c === VIEW_CUR) { const t = document.querySelector("[data-cur-trigger]"); if (t) t.focus(); return; }
-  VIEW_CUR = c;
-  store.set(CUR_KEY, VIEW_CUR);
-  const y = window.scrollY;
-  route().then(() => {
-    window.scrollTo({ top: y, behavior: "instant" });
-    const t = document.querySelector("[data-cur-trigger]");
-    if (t) t.focus({ preventScroll: true });
-    toast(`Prices now show in ${curName(c)}`);
-  });
-}
-document.addEventListener("click", (e) => {
-  const t = e.target.closest("[data-cur-trigger]");
-  if (!t) return;
-  if (curMenu && curMenu.trigger === t) closeCurMenu(); else openCurMenu(t);
-});
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && curMenu) { e.stopPropagation(); closeCurMenu(); }
-  const t = e.target.closest && e.target.closest("[data-cur-trigger]");
-  if (t && (e.key === "ArrowDown" || e.key === "ArrowUp") && !curMenu) { e.preventDefault(); openCurMenu(t); }
-}, true);
-window.addEventListener("resize", () => { if (curMenu) placeCurMenu(); });
-window.addEventListener("scroll", () => { if (curMenu && !isSheet()) closeCurMenu(false); }, { passive: true });
 const slugify = (s) => String(s || "").toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "")
   .replace(/[’'`]/g, "").replace(/&/g, " and ").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60).replace(/-+$/, "");
 function go(path, replace = false) {
@@ -322,7 +64,7 @@ const DEFAULT_CONTENT = {
   heroSub: "Step-by-step checklists you can use today. Download straight to your phone. Written in plain, everyday English.",
   heroButton: "Browse Guides",
   readersCount: "15K+",
-  readersLabel: "Readers worldwide",
+  readersLabel: "Readers across Nigeria",
   metricsTitle: "Trusted by families\n& small business owners",
   metrics: [
     { value: "94%", label: "Used the Steps\nthe Same Day" },
@@ -410,6 +152,11 @@ const I = {
   search: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>`,
   copy: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2.5"/><path d="M16 8V5.5A2.5 2.5 0 0 0 13.5 3h-8A2.5 2.5 0 0 0 3 5.5v8A2.5 2.5 0 0 0 5.5 16H8"/></svg>`,
   trash: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>`,
+  store: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9l1.5-5h15L21 9"/><path d="M4 9v11h16V9"/><path d="M3 9c0 1.7 1.3 3 3 3s3-1.3 3-3c0 1.7 1.3 3 3 3s3-1.3 3-3c0 1.7 1.3 3 3 3s3-1.3 3-3"/><path d="M10 20v-5h4v5"/></svg>`,
+  logout: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="M10 17l-5-5 5-5"/><path d="M5 12h11"/></svg>`,
+  grid: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>`,
+  text: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7V5h16v2"/><path d="M12 5v14"/><path d="M9 19h6"/></svg>`,
+  plus: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`,
   x: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>`,
   upload: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>`,
   image: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>`,
@@ -453,7 +200,7 @@ const fromRow = (r) => ({
   bullets: r.bullets || [], cover: r.cover_url || null, coverPath: r.cover_path || null, art: r.art,
   pdf: r.pdf_path ? { path: r.pdf_path, name: r.pdf_name, size: r.pdf_size } : null,
   pages: r.pages ?? "", price: r.price, compareAt: r.compare_at ?? "", readTime: r.read_time,
-  checkoutUrl: r.checkout_url || "", usePaystack: r.use_paystack, status: r.status, sales: r.sales, markets: r.markets || {}, currency: r.currency || "USD",
+  checkoutUrl: r.checkout_url || "", usePaystack: r.use_paystack, status: r.status, sales: r.sales, currency: "NGN",
   createdAt: Date.parse(r.created_at), updatedAt: Date.parse(r.updated_at),
 });
 const toRow = (g) => ({
@@ -461,7 +208,7 @@ const toRow = (g) => ({
   bullets: g.bullets, cover_url: g.cover || null, cover_path: g.coverPath || null, art: g.art,
   pdf_path: g.pdf ? g.pdf.path : null, pdf_name: g.pdf ? g.pdf.name : null, pdf_size: g.pdf ? g.pdf.size : null,
   pages: Number(g.pages) || null, price: Number(g.price) || 0, compare_at: Number(g.compareAt) || null,
-  read_time: g.readTime, checkout_url: g.checkoutUrl || null, use_paystack: !!g.usePaystack, status: g.status, markets: g.markets || {}, currency: g.currency || PRODUCT_DEFAULT,
+  read_time: g.readTime, checkout_url: g.checkoutUrl || null, use_paystack: !!g.usePaystack, status: g.status, currency: "NGN",
 });
 async function fetchGuides() {
   const { data, error } = await sb.from("guides").select("*").order("updated_at", { ascending: false });
@@ -494,7 +241,7 @@ const wordmarkLink = (cls = "") => `<a class="wordmark-link ${cls}" href="/" ari
 
 function guideCard(g, linked = true) {
   const tag = linked ? "a" : "div";
-  const pp = priceFor(g, linked ? VIEW_CUR : ownCur(g));
+  const pp = priceFor(g);
   const href = linked ? ` href="/guides/${encodeURIComponent(g.slug)}"` : "";
   return `<${tag} class="g-card"${href}>
     <div class="g-cover"><img src="${esc(coverSrc(g))}" alt="${esc(g.title)} cover" loading="lazy"></div>
@@ -504,7 +251,7 @@ function guideCard(g, linked = true) {
       <div class="pills">
         <span class="pill">${esc(g.pages || 0)} Pages</span>
         <span class="pill">${esc(g.readTime || "Read time")}</span>
-        <span class="pill pill-price">${fmt(pp.amount, pp.cur)}</span>
+        <span class="pill pill-price">${fmt(pp.amount)}</span>
       </div>
     </div>
   </${tag}>`;
@@ -519,7 +266,7 @@ function footer() {
     <button class="pill-btn" data-action="scroll-catalog">${esc(C.footerButton)} <span class="arrow">↑</span></button>
     <div class="footer-bar">
       <div class="footer-brand"><span class="footer-wordmark" aria-label="${esc(BRAND)}">${I.wordmark}</span>
-        <div><span>© ${new Date().getFullYear()} ${esc(BRAND)}. All rights reserved. ${esc(C.footerTagline)}</span><span class="rates-credit">Local prices use rates from <a href="https://www.exchangerate-api.com" target="_blank" rel="noopener">ExchangeRate-API</a>.</span></div>
+        <div><span>© ${new Date().getFullYear()} ${esc(BRAND)}. All rights reserved. ${esc(C.footerTagline)}</span></div>
       </div>
       <nav class="socials" aria-label="Social profiles">
         ${items.filter(([k]) => s[k]).map(([k, label, icon]) => `<a class="social" href="${esc(s[k])}" target="_blank" rel="noopener" aria-label="${label}" title="${label}">${icon}</a>`).join("")}
@@ -536,7 +283,7 @@ const BLOB = `<svg viewBox="0 0 600 520" aria-hidden="true"><path fill="#C44E3A"
 
 function renderHome() {
   document.title = `${BRAND} | ${C.tagline}`;
-  const coin = symbolOf(VIEW_CUR).length <= 2 ? symbolOf(VIEW_CUR) : CUR_SYMBOL;
+  const coin = "₦";
   const avatars = [["AO", "#2D68C4"], ["CE", "#16A34A"], ["FB", "#1A1A1A"]];
   const metrics = C.metrics;
   app.innerHTML = `<div class="page">
@@ -549,7 +296,7 @@ function renderHome() {
           <a href="/" data-cat-link="" data-scroll="1">All Guides</a>
           ${C.categories.slice(0, 2).map((c) => `<a href="/" data-cat-link="${esc(c)}" data-scroll="1">${esc(c)}</a>`).join("")}
         </nav>
-        <div class="nav-right">${currencyPicker("on-coral")}<button class="pill-btn" data-action="scroll-catalog">${esc(C.heroButton)} <span class="arrow">↗</span></button></div>
+        <div class="nav-right"><button class="pill-btn" data-action="scroll-catalog">${esc(C.heroButton)} <span class="arrow">↗</span></button></div>
       </header>
       <div class="hero-center">
         <h1 class="display hero-title">${lines(C.heroTitle, coin)}</h1>
@@ -614,10 +361,9 @@ function renderGuide(slug) {
   const pp = priceFor(g);
   const saving = pp.compare ? Math.round((1 - pp.amount / pp.compare) * 100) : 0;
   const bullets = (g.bullets || []).filter((b) => b.trim());
-  const priceText = fmt(pp.amount, pp.cur);
+  const priceText = fmt(pp.amount);
   const ctaText = `${esc(C.buyButton.includes("{price}") ? C.buyButton.replace(/\{price\}/g, priceText) : `${C.buyButton} ${priceText}`)} →`;
-  const usePopup = g.usePaystack && CFG.paystackPublicKey && !pp.ownLink;
-  const popupMatches = usePopup && PAYSTACK_CURRENCIES.includes(pp.cur);
+  const usePopup = g.usePaystack && CFG.paystackPublicKey;
   const mkCta = (cls, text, extra = "") => {
     if (usePopup) return `<button class="${cls}" data-action="paystack" data-id="${esc(g.id)}"${extra}>${text}</button>`;
     if (pp.url) return `<a class="${cls}" href="${esc(pp.url)}" rel="noopener"${extra}>${text}</a>`;
@@ -629,7 +375,7 @@ function renderGuide(slug) {
     ${adminPreview ? `<div class="preview-banner">You’re looking at a <strong>draft</strong>. Buyers can’t see this page yet. <a href="/admin/edit/${esc(g.id)}">Edit it</a></div>` : ""}
     <header class="topbar">
       ${wordmarkLink("on-light")}
-      <div class="nav-right">${currencyPicker("on-light")}<a class="text-link" href="/" data-action="back-all" aria-label="${esc(C.backLink)}"><span class="back-arrow" aria-hidden="true">←</span><span class="back-text">${esc(C.backLink)}</span></a></div>
+      <div class="nav-right"><a class="text-link" href="/" data-action="back-all" aria-label="${esc(C.backLink)}"><span class="back-arrow" aria-hidden="true">←</span><span class="back-text">${esc(C.backLink)}</span></a></div>
     </header>
     <section class="product">
       <div class="product-media">
@@ -640,15 +386,14 @@ function renderGuide(slug) {
         ${g.urgency ? `<span class="urgency"><span class="dot"></span>${esc(g.urgency)}</span>` : ""}
         <h1 class="display product-title">${esc(g.title)}</h1>
         <div class="price-row">
-          <span class="price-big">${fmt(pp.amount, pp.cur)}</span>
-          ${saving ? `<span class="price-strike">${fmt(pp.compare, pp.cur)}</span><span class="save-tag">SAVE ${saving}%</span>` : ""}
-          <span class="pills"><span class="pill">${esc(g.pages)} Pages</span><span class="pill">${esc(g.readTime)}</span></span>
+          <span class="price-big">${fmt(pp.amount)}</span>
+          ${saving ? `<span class="price-strike">${fmt(pp.compare)}</span><span class="save-tag">SAVE ${saving}%</span>` : ""}
+          <span class="pills">${g.pages ? `<span class="pill">${esc(g.pages)} Pages</span>` : ""}${String(g.readTime || "").trim() ? `<span class="pill">${esc(g.readTime)}</span>` : ""}</span>
         </div>
         ${bullets.length ? `<div class="inside"><h2>${esc(C.insideTitle)}</h2>
           <ul class="checklist">${bullets.map((b) => `<li><span class="check">${I.check}</span><span>${esc(b)}</span></li>`).join("")}</ul></div>` : ""}
         ${cta}
         <div class="pay-strip">${I.lock}<span>${esc(C.payNote)}</span></div>
-        ${pp.cur !== ownCur(g) && !pp.ownPrice && !pp.ownLink && !popupMatches ? `<p class="price-note">Converted from ${fmt(g.price, ownCur(g))} at today’s rate. You’ll see the exact amount on the checkout page.</p>` : ""}
       </div>
     </section>
     ${others.length ? `<section class="panel">
@@ -657,7 +402,7 @@ function renderGuide(slug) {
     </section>` : ""}
     ${footer()}
     <div class="buy-sticky" data-buy-sticky aria-hidden="true">
-      <div class="bs-price"><strong>${fmt(pp.amount, pp.cur)}</strong>${saving ? `<span>${fmt(pp.compare, pp.cur)}</span>` : ""}</div>
+      <div class="bs-price"><strong>${fmt(pp.amount)}</strong>${saving ? `<span>${fmt(pp.compare)}</span>` : ""}</div>
       ${mkCta("bs-btn", "Buy now →", ' tabindex="-1"')}
     </div>
   </div>`;
@@ -697,17 +442,14 @@ function loadPaystack() {
 function startPaystack(id) {
   const g = loadGuides().find((x) => x.id === id);
   if (!g) return;
-  const local = priceFor(g);
-  // Paystack only takes some currencies. Use the buyer's if we can, then the guide's own, then US dollars.
-  const pay = PAYSTACK_CURRENCIES.includes(local.cur) ? local
-    : PAYSTACK_CURRENCIES.includes(ownCur(g)) ? priceFor(g, ownCur(g)) : priceFor(g, "USD");
+  const pay = priceFor(g);
   openModal(`<div class="m-ico ok">${I.lock}</div>
     <h3>Where should we send your PDF?</h3>
     <p>Enter your email. We’ll send your download link right after you pay.</p>
     <form data-form="paystack-email" class="m-field field">
       <input class="input" type="email" name="email" required placeholder="you@example.com" autocomplete="email">
       <div class="m-actions"><button type="button" class="btn btn-ghost" data-action="close-modal">Cancel</button>
-      <button class="btn btn-cobalt">Continue to pay ${fmt(pay.amount, pay.cur)}</button></div>
+      <button class="btn btn-cobalt">Continue to pay ${fmt(pay.amount)}</button></div>
     </form>`, (form) => {
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -715,7 +457,7 @@ function startPaystack(id) {
       closeModal();
       try { await loadPaystack(); } catch (err) { return toast("Couldn’t reach Paystack. Check your connection.", "bad"); }
       const handler = window.PaystackPop.setup({
-        key: CFG.paystackPublicKey, email, amount: Math.round(pay.amount * 100), currency: pay.cur,
+        key: CFG.paystackPublicKey, email, amount: Math.round(pay.amount * 100), currency: "NGN",
         ref: "PDF-" + g.slug.slice(0, 20) + "-" + Date.now(),
         metadata: { guide_id: g.id, guide_slug: g.slug, guide_title: g.title },
         callback: (resp) => {
@@ -789,16 +531,23 @@ function renderLogin() {
 
 /* ---------------- ADMIN: SHELL ---------------- */
 function adminShell(inner) {
+  const path = location.pathname.replace(/\/+$/, "");
+  const tab = path === "/admin/site" ? "site" : path === "/admin/new" ? "new" : "dash";
+  const tabs = [["dash", "/admin", "Dashboard", I.grid], ["site", "/admin/site", "Site text", I.text]];
+  const tabLink = ([key, href, label, icon]) =>
+    `<a class="an-tab ${tab === key ? "active" : ""}" href="${href}" ${tab === key ? 'aria-current="page"' : ""}>${icon}<span>${label}</span></a>`;
   return `<div class="admin">
     <header class="admin-nav">
-      <div class="left"><a class="logo-badge sm ink" href="/admin" aria-label="Admin home">${I.logo}</a>
-        <span class="display admin-badge">${esc(BRAND)} Admin</span></div>
-      <div class="right">
-        <a class="text-link hide-sm" href="/" target="_blank" rel="noopener">View Live Store ↗</a>
-        <a class="btn btn-ghost btn-sm" href="/admin/site">Site text</a>
-        <a class="btn btn-coral btn-sm" href="/admin/new">+ UPLOAD<span class="hide-sm">&nbsp;NEW PDF</span></a>
-        <button class="btn btn-ghost btn-sm" data-action="logout">Log out</button>
+      <div class="an-bar">
+        <a class="an-brand" href="/admin" aria-label="Admin home"><span class="logo-badge sm ink">${I.logo}</span><span class="display admin-badge">${esc(BRAND)} Admin</span></a>
+        <nav class="an-tabs an-tabs-lg" aria-label="Admin pages">${tabs.map(tabLink).join("")}</nav>
+        <div class="an-actions">
+          <a class="btn btn-ghost btn-sm an-store" href="/" target="_blank" rel="noopener" title="Open your store in a new tab">${I.store}<span>View store</span></a>
+          <a class="btn btn-coral btn-sm an-upload" href="/admin/new">${I.plus}<span>Upload PDF</span></a>
+          <button class="btn btn-ghost btn-sm an-logout" data-action="logout" title="Log out" aria-label="Log out">${I.logout}<span>Log out</span></button>
+        </div>
       </div>
+      <nav class="an-tabs an-tabs-sm" aria-label="Admin pages">${[...tabs, ["new", "/admin/new", "Upload", I.plus]].map(tabLink).join("")}</nav>
     </header>
     <main class="admin-main">${inner}</main>
   </div>`;
@@ -1017,11 +766,7 @@ function renderAdmin() {
   const list = loadGuides();
   const live = list.filter((g) => g.status === "published");
   const orders = list.reduce((s, g) => s + (Number(g.sales) || 0), 0);
-  // Guides can be priced in different currencies, so add revenue up in one: the default product currency.
-  const revenue = list.reduce((s, g) => {
-    const v = convertBetween((Number(g.sales) || 0) * (Number(g.price) || 0), ownCur(g), PRODUCT_DEFAULT);
-    return s + (v == null ? 0 : v);
-  }, 0);
+  const revenue = list.reduce((s, g) => s + (Number(g.sales) || 0) * (Number(g.price) || 0), 0);
   const top = [...list].sort((a, b) => (b.sales || 0) - (a.sales || 0))[0];
 
   app.innerHTML = adminShell(`
@@ -1030,7 +775,7 @@ function renderAdmin() {
     <div class="kpis">
       <div class="kpi"><div class="kpi-label">Total Active PDFs</div><div class="kpi-num">${live.length}<small>Guides</small></div><div class="kpi-sub">${list.length - live.length} in draft</div></div>
       <div class="kpi"><div class="kpi-label">Total PDF Sales</div><div class="kpi-num">${orders.toLocaleString(LOCALE)}<small>Orders</small></div><div class="kpi-sub">All time</div></div>
-      <div class="kpi"><div class="kpi-label">Total Revenue (${esc(PRODUCT_DEFAULT)})</div><div class="kpi-num">${fmt(Math.round(revenue), PRODUCT_DEFAULT)}</div><div class="kpi-sub">Orders × current price</div></div>
+      <div class="kpi"><div class="kpi-label">Total Revenue</div><div class="kpi-num">${fmt(Math.round(revenue))}</div><div class="kpi-sub">Orders × current price</div></div>
       <div class="kpi"><div class="kpi-label">Top Converting Guide</div>
         ${top ? `<div class="kpi-top">${esc(top.title)}</div><div class="kpi-sub">${(top.sales || 0).toLocaleString(LOCALE)} orders</div>` : `<div class="kpi-top">No sales yet</div>`}</div>
     </div>
@@ -1071,15 +816,15 @@ function renderAdminRows() {
       <img class="thumb" src="${esc(coverSrc(g))}" alt="">
       <div class="c-info">
         <div class="row-title">${esc(g.title)}</div>
-        <div class="row-meta">
+        <div class="row-meta row-link">
           <span class="slug-chip" title="${esc(adLink(g.slug))}">/guides/${esc(g.slug)}</span>
-          <button class="copy-btn" data-action="copy-link" data-slug="${esc(g.slug)}">${I.copy} Copy Ad Link</button>
+          <button class="copy-btn" data-action="copy-link" data-slug="${esc(g.slug)}" title="Copy the full ad link">${I.copy}<span>Copy link</span></button>
         </div>
         <div class="row-meta"><span class="cat-tag">${esc(g.category)}</span>${noPay ? `<span class="warn-tag">No checkout link</span>` : ""}</div>
       </div>
-      <div class="c-price row-price">${fmt(g.price, ownCur(g))}${g.compareAt > g.price ? `<s>${fmt(g.compareAt, ownCur(g))}</s>` : ""}<small>${esc(g.pages)} Pages • ${(g.sales || 0).toLocaleString(LOCALE)} sold</small></div>
-      <div class="c-status"><button class="status ${live ? "live" : "draft"}" data-action="toggle-status" data-id="${esc(g.id)}" role="switch" aria-checked="${live}" title="Click to ${live ? "hide" : "publish"}">
-        <span class="knob"></span>${live ? "Published / Live" : "Draft / Hidden"}</button></div>
+      <div class="c-price row-price">${fmt(g.price)}${g.compareAt > g.price ? `<s>${fmt(g.compareAt)}</s>` : ""}<small>${esc(g.pages)} Pages • ${(g.sales || 0).toLocaleString(LOCALE)} sold</small></div>
+      <div class="c-status"><button class="status ${live ? "live" : "draft"}" data-action="toggle-status" data-id="${esc(g.id)}" role="switch" aria-checked="${live}" title="${live ? "Live on your store. Click to hide it." : "Hidden from buyers. Click to publish it."}" aria-label="${live ? "Live. Click to hide" : "Draft. Click to publish"}">
+        <span class="knob"></span>${live ? "Live" : "Draft"}</button></div>
       <div class="row-actions">
         <a class="btn btn-ghost btn-sm" href="/guides/${encodeURIComponent(g.slug)}" target="_blank" rel="noopener" title="Open page">View</a>
         <a class="btn btn-ghost btn-sm" href="/admin/edit/${esc(g.id)}">Edit</a>
@@ -1134,18 +879,10 @@ async function copyText(text) {
 }
 
 /* ---------------- ADMIN: UPLOAD / EDIT ---------------- */
-// Every currency we have a rate for, with the common ones first.
-const PRODUCT_CURS_FN = () => [...new Set([PRODUCT_DEFAULT, ...PICKER, ...Object.keys(RATES).sort()])].filter((c) => c === "USD" || RATES[c]);
-let PRODUCT_CURS = [];
-// An example price for the placeholder, written in the chosen currency (based on a Naira amount).
-function pricePlaceholder(cur, ngn) {
-  const v = convertBetween(ngn, "NGN", cur);
-  return v == null ? "" : String(cur === "NGN" ? ngn : nicePrice(v));
-}
 function blankGuide() {
   return { id: crypto.randomUUID(), title: "", slug: "", category: C.categories[0], summary: "", urgency: "", bullets: ["", "", ""],
     cover: null, art: ART_KEYS[Math.floor(Math.random() * ART_KEYS.length)], pdf: null, pages: "", price: "", compareAt: "",
-    readTime: "5-Min Read", checkoutUrl: "", usePaystack: false, markets: {}, currency: PRODUCT_DEFAULT, status: "draft", sales: 0, createdAt: Date.now(), updatedAt: Date.now() };
+    readTime: "5-Min Read", checkoutUrl: "", usePaystack: false, currency: "NGN", status: "draft", sales: 0, createdAt: Date.now(), updatedAt: Date.now() };
 }
 const SUMMARY_MAX = 120;
 
@@ -1155,10 +892,6 @@ function renderEditor(id) {
   if (id && !existing) { app.innerHTML = adminShell(`<div class="notfound"><div><h1 class="display">Guide not found</h1><p>It may have been deleted.</p><a class="btn btn-cobalt" href="/admin">Back to dashboard</a></div></div>`); return; }
   const d = existing ? JSON.parse(JSON.stringify(existing)) : blankGuide();
   if (!Array.isArray(d.bullets) || !d.bullets.length) d.bullets = [""];
-  if (!d.currency) d.currency = PRODUCT_DEFAULT;
-  PRODUCT_CURS = PRODUCT_CURS_FN();
-  if (!PRODUCT_CURS.includes(d.currency)) PRODUCT_CURS.unshift(d.currency);
-  const mkRows = Object.entries(d.markets || {}).map(([cur, v]) => ({ cur, price: v.price ?? "", url: v.url ?? "" }));
   let slugTouched = !!existing;
   document.title = `${existing ? "Edit" : "Upload"} PDF | Admin`;
 
@@ -1219,30 +952,21 @@ function renderEditor(id) {
 
         <section class="card-block form-card">
           <h2 class="form-h"><span class="num">3</span> Pricing &amp; checkout</h2>
-          <div class="field"><label for="f-cur">Product currency <span class="hint">the currency you set this price in</span></label>
-            <select class="select" id="f-cur" name="currency">${PRODUCT_CURS.map((c) => `<option value="${c}" ${c === d.currency ? "selected" : ""}>${c} · ${esc(curName(c))}</option>`).join("")}</select>
-            <p class="field-help">Buyers who use this currency pay exactly this price. Everyone else sees it in their own currency at today’s rate, rounded to a clean number.</p></div>
           <div class="two">
-            <div class="field"><label for="f-price">Price (<span data-cur-code>${esc(d.currency)}</span>)</label>
-              <div class="prefix-input price-prefix"><span data-cur-sym>${esc(symbolOf(d.currency))}</span><input class="input" id="f-price" name="price" type="number" min="0" step="0.01" inputmode="decimal" value="${esc(d.price)}" placeholder="${pricePlaceholder(d.currency, 2499)}"></div>
+            <div class="field"><label for="f-price">Price (₦)</label>
+              <div class="prefix-input price-prefix"><span>₦</span><input class="input" id="f-price" name="price" type="number" min="0" step="1" inputmode="numeric" value="${esc(d.price)}" placeholder="2499"></div>
               <div class="err" data-err="price"></div></div>
-            <div class="field"><label for="f-cmp">Compare-At Price (<span data-cur-code>${esc(d.currency)}</span>) <span class="hint">optional</span></label>
-              <div class="prefix-input price-prefix"><span data-cur-sym>${esc(symbolOf(d.currency))}</span><input class="input" id="f-cmp" name="compareAt" type="number" min="0" step="0.01" inputmode="decimal" value="${esc(d.compareAt)}" placeholder="${pricePlaceholder(d.currency, 5000)}"></div>
+            <div class="field"><label for="f-cmp">Compare-At Price (₦) <span class="hint">optional, shown crossed out</span></label>
+              <div class="prefix-input price-prefix"><span>₦</span><input class="input" id="f-cmp" name="compareAt" type="number" min="0" step="1" inputmode="numeric" value="${esc(d.compareAt)}" placeholder="5000"></div>
               <div class="err" data-err="compareAt"></div></div>
           </div>
-          <div class="local-preview" data-local-preview></div>
-          <div class="field"><label for="f-url">Payment / Checkout Link <span class="hint">Stripe, Paystack, Gumroad or any payment page</span></label>
-            <input class="input" id="f-url" name="checkoutUrl" type="url" value="${esc(d.checkoutUrl)}" placeholder="https://buy.stripe.com/your-guide" spellcheck="false" autocapitalize="off">
+          <div class="field"><label for="f-url">Payment / Checkout Link <span class="hint">Paystack, Flutterwave, Selar or any payment page</span></label>
+            <input class="input" id="f-url" name="checkoutUrl" type="url" value="${esc(d.checkoutUrl)}" placeholder="https://paystack.com/pay/your-guide" spellcheck="false" autocapitalize="off">
             <div class="err" data-err="checkoutUrl"></div></div>
           <div class="toggle-row">
             <div><strong>Use built-in Paystack checkout</strong><span>${CFG.paystackPublicKey ? "Buyers pay in a Paystack popup on the product page instead of going to the link." : "Add your Paystack public key in config.js to turn this on."}</span></div>
             <label class="switch"><input type="checkbox" name="usePaystack" ${d.usePaystack ? "checked" : ""}><span class="track"></span></label>
           </div>
-          <div class="field"><span class="field-label">Prices and links for other currencies <span class="hint">optional</span></span>
-            <p class="field-help">Buyers already see your price turned into their own currency. Add a currency here only if you want to set your own price for it, or send those buyers to a different checkout, like a Stripe link for USD.</p>
-            <div class="markets" data-markets></div>
-            <button type="button" class="add-bullet" data-action="add-market">+ Add a currency</button>
-            <div class="err" data-err="markets"></div></div>
         </section>
       </div>
 
@@ -1289,50 +1013,20 @@ function renderEditor(id) {
       <span style="display:flex;gap:6px">${p.path && !d.pdfFile ? `<button type="button" class="btn btn-ghost btn-sm" data-action="open-pdf">Open</button>` : ""}
       <button type="button" class="icon-btn" data-action="remove-pdf" aria-label="Remove PDF">${I.x}</button></span></div>` : "";
   };
-  const marketCurs = () => PRODUCT_CURS.filter((c) => c !== d.currency);
-  // Shows what buyers in a few big markets will see, so the admin can check the conversion.
-  const renderLocalPreview = () => {
-    const box = $("[data-local-preview]");
-    if (!(Number(d.price) > 0)) { box.innerHTML = ""; return; }
-    const sample = ["NGN", "USD", "GBP", "EUR", "INR", "GHS", "KES"].filter((c) => c !== d.currency && rateOf(c)).slice(0, 5);
-    box.innerHTML = `<span class="lp-label">Buyers will see about</span>
-      <span class="lp-list">${sample.map((c) => { const pp = priceFor(d, c); return `<span class="lp-chip"><b>${esc(fmt(pp.amount, pp.cur))}</b> ${c}</span>`; }).join("")}</span>`;
-  };
-  const updateCurrencyBits = () => {
-    form.querySelectorAll("[data-cur-code]").forEach((el) => (el.textContent = d.currency));
-    form.querySelectorAll("[data-cur-sym]").forEach((el) => (el.textContent = symbolOf(d.currency)));
-    $("#f-price").placeholder = pricePlaceholder(d.currency, 2499);
-    $("#f-cmp").placeholder = pricePlaceholder(d.currency, 5000);
-    renderLocalPreview(); renderMarkets(); updatePreview();
-  };
-  const renderMarkets = () => {
-    const curs = marketCurs();
-    $("[data-markets]").innerHTML = mkRows.map((r, i) => {
-      const auto = convertBetween(d.price, d.currency, r.cur);
-      return `<div class="market-row">
-        <select class="select" data-mk="${i}" data-mk-field="cur" aria-label="Currency">${(curs.includes(r.cur) ? curs : [r.cur, ...curs]).map((c) => `<option ${c === r.cur ? "selected" : ""}>${c}</option>`).join("")}</select>
-        <input class="input" data-mk="${i}" data-mk-field="price" type="number" min="0" step="0.01" inputmode="decimal" value="${esc(r.price)}" placeholder="${auto != null && d.price ? "Auto: " + esc(fmt(nicePrice(auto), r.cur)) : "Price"}" aria-label="Price in ${esc(r.cur)}">
-        <input class="input" data-mk="${i}" data-mk-field="url" type="url" value="${esc(r.url)}" placeholder="Checkout link (uses main link if empty)" spellcheck="false" autocapitalize="off" aria-label="Checkout link for ${esc(r.cur)}">
-        <button type="button" class="icon-btn" data-action="remove-market" data-i="${i}" aria-label="Remove ${esc(r.cur)}">${I.x}</button></div>`;
-    }).join("");
-  };
-  updatePreview(); updateCounter(); updateAdUrl(); updateCoverActions(); renderBullets(); renderPdfMeta(); renderMarkets(); renderLocalPreview();
+  updatePreview(); updateCounter(); updateAdUrl(); updateCoverActions(); renderBullets(); renderPdfMeta();
 
   /* --- inputs --- */
   form.addEventListener("input", (e) => {
     const t = e.target;
     if (t.dataset.bullet != null) { d.bullets[+t.dataset.bullet] = t.value; return; }
-    if (t.dataset.mk != null) { mkRows[+t.dataset.mk][t.dataset.mkField] = t.value; clearErr("markets"); if (t.dataset.mkField === "cur") renderMarkets(); return; }
     if (!t.name) return;
     if (t.name === "usePaystack") d.usePaystack = t.checked;
-    else if (t.name === "currency") { d.currency = t.value; clearErr("markets"); updateCurrencyBits(); return; }
     else if (t.name === "pages") d.pages = t.value === "" ? "" : Math.max(0, Math.round(Number(t.value)));
     else if (["price", "compareAt"].includes(t.name)) d[t.name] = t.value === "" ? "" : Math.max(0, Math.round(Number(t.value) * 100) / 100);
     else d[t.name] = t.value;
     if (t.name === "title" && !slugTouched) { d.slug = slugify(d.title); $("[name=slug]").value = d.slug; updateAdUrl(); }
     if (t.name === "slug") { slugTouched = true; updateAdUrl(); }
     if (t.name === "summary") updateCounter();
-    if (t.name === "price") renderMarkets();
     clearErr(t.name);
     updatePreview();
   });
@@ -1358,12 +1052,6 @@ function renderEditor(id) {
       });
     }
     if (a === "save-draft") save("draft");
-    if (a === "add-market") {
-      const used = mkRows.map((r) => r.cur);
-      mkRows.push({ cur: marketCurs().find((c) => !used.includes(c)) || marketCurs()[0], price: "", url: "" });
-      renderMarkets();
-    }
-    if (a === "remove-market") { mkRows.splice(+b.dataset.i, 1); renderMarkets(); }
   });
   form.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && e.target.dataset.bullet != null) {
@@ -1419,14 +1107,6 @@ function renderEditor(id) {
       if (!d.checkoutUrl && !(d.usePaystack && CFG.paystackPublicKey)) errs.checkoutUrl = "Add a checkout link so buyers can pay.";
     }
     if (d.checkoutUrl && !/^https:\/\/[^\s]+\.[^\s]+/i.test(d.checkoutUrl)) errs.checkoutUrl = "Use a full https:// link.";
-    const seen = new Set();
-    for (const r of mkRows) {
-      if (seen.has(r.cur)) { errs.markets = `You added ${r.cur} twice. Remove one of them.`; break; }
-      if (r.cur === d.currency) { errs.markets = `${r.cur} is already this guide’s main currency. Remove that row.`; break; }
-      seen.add(r.cur);
-      if (r.url && !/^https:\/\/[^\s]+\.[^\s]+/i.test(r.url.trim())) { errs.markets = `The ${r.cur} checkout link needs to be a full https:// link.`; break; }
-      if (r.price !== "" && !(Number(r.price) > 0)) { errs.markets = `The ${r.cur} price needs to be more than 0, or leave it empty.`; break; }
-    }
     if (d.compareAt !== "" && Number(d.compareAt) > 0 && Number(d.compareAt) <= Number(d.price)) errs.compareAt = "Should be higher than the price.";
     return errs;
   }
@@ -1450,11 +1130,7 @@ function renderEditor(id) {
     btns[1].textContent = "SAVING…";
     try {
       const clean = { ...d, title: d.title.trim(), summary: d.summary.trim(), urgency: d.urgency.trim(),
-        bullets: d.bullets.map((b) => b.trim()).filter(Boolean), checkoutUrl: d.checkoutUrl.trim(), status,
-        markets: Object.fromEntries(mkRows.filter((r) => r.price !== "" || r.url.trim()).map((r) => [r.cur, {
-          ...(r.price !== "" ? { price: Math.round(Number(r.price) * 100) / 100 } : {}),
-          ...(r.url.trim() ? { url: r.url.trim() } : {}),
-        }])) };
+        bullets: d.bullets.map((b) => b.trim()).filter(Boolean), checkoutUrl: d.checkoutUrl.trim(), status, currency: "NGN" };
       const oldCoverPath = existing && existing.coverPath, oldPdfPath = existing && existing.pdf && existing.pdf.path;
       if (d.coverFile) {
         const path = `${d.id}/cover-${Date.now()}.jpg`;
@@ -1598,13 +1274,12 @@ let routeSeq = 0, adminChecked = false;
 async function route() {
   const seq = ++routeSeq;
   closeModal();
-  closeCurMenu(false);
   const path = location.pathname.replace(/\/+$/, "") || "/";
   if (!app.innerHTML) app.innerHTML = `<div class="loading" role="status" aria-live="polite">
     <div class="spinner-wrap"><span class="spinner"></span><span class="spinner-mark">${I.logo}</span></div>
     <p class="loading-text">Loading…</p></div>`;
   try {
-    if (!adminChecked) { await Promise.all([refreshAdmin(), initCurrency(), loadContent()]); adminChecked = true; }
+    if (!adminChecked) { await Promise.all([refreshAdmin(), loadContent()]); adminChecked = true; }
     await fetchGuides();
   } catch (err) {
     if (seq !== routeSeq) return;

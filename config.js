@@ -1,14 +1,8 @@
 /* ------------------------------------------------------------------
-   STORE SETTINGS. Currency, Supabase and payment settings.
+   STORE SETTINGS. Supabase and payment settings.
    ------------------------------------------------------------------ */
 window.STORE_CONFIG = {
-  // New guides start in this currency (you can change it per guide in the editor).
-  // Admin revenue totals are also shown in it.
-  productCurrency: "NGN",
-
-  // Fallback for visitors whose country we can't detect.
-  currency: "USD",
-  locale: "en-US",
+  // The store sells in Nigeria only. All prices are in Naira (₦).
 
   // Supabase project "kelva". These two values are safe to share publicly.
   // Admin access is controlled in Supabase (Auth users + the store_admins table).
