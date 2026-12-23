@@ -36,6 +36,23 @@ function priceFor(g) {
   if (compare && compare <= amount) compare = null;
   return { amount, compare, url: g.checkoutUrl || "" };
 }
+
+/* ---------------- Meta Pixel ----------------
+   The base code is in index.html. Admin pages are never tracked. */
+const isAdminPath = () => location.pathname.startsWith("/admin");
+function pixel(event, data) {
+  if (typeof window.fbq !== "function" || isAdminPath()) return;
+  try { data ? window.fbq("track", event, data) : window.fbq("track", event); } catch (e) {}
+}
+let lastPixelPath = null;
+function pixelPageView() {
+  const p = location.pathname + location.search;
+  if (p === lastPixelPath) return;
+  lastPixelPath = p;
+  pixel("PageView");
+}
+const pixelGuide = (g) => ({ content_ids: [g.slug], content_name: g.title, content_type: "product",
+  content_category: g.category || undefined, value: priceFor(g).amount, currency: "NGN" });
 const slugify = (s) => String(s || "").toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "")
   .replace(/[’'`]/g, "").replace(/&/g, " and ").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60).replace(/-+$/, "");
 function go(path, replace = false) {
@@ -354,6 +371,7 @@ function renderGuide(slug) {
   const adminPreview = g && g.status !== "published" && isAuthed();
   if (!g || (g.status !== "published" && !adminPreview)) return renderNotFound("This guide isn’t available right now.");
   document.title = `${g.title} | ${BRAND}`;
+  if (g.status === "published") pixel("ViewContent", pixelGuide(g));
 
   const others = all.filter((x) => x.status === "published" && x.id !== g.id)
     .sort((a, b) => (b.category === g.category) - (a.category === g.category) || (b.sales || 0) - (a.sales || 0))
@@ -365,6 +383,7 @@ function renderGuide(slug) {
   const ctaText = `${esc(C.buyButton.includes("{price}") ? C.buyButton.replace(/\{price\}/g, priceText) : `${C.buyButton} ${priceText}`)} →`;
   const usePopup = g.usePaystack && CFG.paystackPublicKey;
   const mkCta = (cls, text, extra = "") => {
+    extra += ` data-buy="${esc(g.id)}"`;
     if (usePopup) return `<button class="${cls}" data-action="paystack" data-id="${esc(g.id)}"${extra}>${text}</button>`;
     if (pp.url) return `<a class="${cls}" href="${esc(pp.url)}" rel="noopener"${extra}>${text}</a>`;
     return `<button class="${cls}" data-action="no-checkout"${extra}>${text}</button>`;
@@ -461,6 +480,7 @@ function startPaystack(id) {
         ref: "PDF-" + g.slug.slice(0, 20) + "-" + Date.now(),
         metadata: { guide_id: g.id, guide_slug: g.slug, guide_title: g.title },
         callback: (resp) => {
+          pixel("Purchase", { ...pixelGuide(g), num_items: 1 });
           openModal(`<div class="m-ico ok">${I.check}</div><h3>Payment received</h3>
             <p>Thanks! Your reference is <strong>${esc(resp.reference)}</strong>. We’re sending your download link to <strong>${esc(email)}</strong>.</p>
             <div class="m-actions"><button class="btn btn-cobalt" data-action="close-modal">Done</button></div>`);
@@ -1234,6 +1254,12 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  const buy = e.target.closest("[data-buy]");
+  if (buy && buy.dataset.action !== "no-checkout") {
+    const bg = loadGuides().find((x) => x.id === buy.dataset.buy);
+    if (bg) pixel("InitiateCheckout", { ...pixelGuide(bg), num_items: 1 });
+  }
+
   const el = e.target.closest("[data-action]");
   if (!el) return;
   const a = el.dataset.action;
@@ -1288,6 +1314,7 @@ async function route() {
     return;
   }
   if (seq !== routeSeq) return;
+  pixelPageView();
   let m;
   if (path === "/" || path === "") { if (!pendingScroll) window.scrollTo({ top: 0, behavior: "instant" }); renderHome(); return; }
   window.scrollTo({ top: 0, behavior: "instant" });
